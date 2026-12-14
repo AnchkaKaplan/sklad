@@ -90,3 +90,92 @@ class OrganizationAPITests(APITestCase):
         foreign_url = f"/api/organizations/{foreign.pk}/bank-accounts/{first.data['id']}/"
         self.assertEqual(self.client.get(foreign_url).status_code, 404)
         self.assertEqual(self.client.delete(first_url).status_code, 204)
+
+
+class StaffingAPITests(APITestCase):
+    def setUp(self):
+        users = get_user_model().objects
+        self.owner = users.create_user(username="owner")
+        self.worker = users.create_user(username="worker")
+        self.organization = create_organization(self.owner, name="Склад")
+        self.base = f"/api/organizations/{self.organization.pk}/"
+        self.positions = self.base + "positions/"
+        self.members = self.base + "members/"
+        self.position = self.organization.positions.create(name="Кладовщик", code="worker")
+        self.position_url = f"{self.positions}{self.position.pk}/"
+        self.matrix = self.position_url + "permissions/"
+        self.client.force_authenticate(self.owner)
+
+    def test_positions_and_partial_permission_matrix(self):
+        response = self.client.post(self.positions, {"name": "Кассир", "code": "cashier"})
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.client.post(self.positions, {"name": "Дубликат", "code": "cashier"}).status_code, 400)
+        response = self.client.get(self.matrix)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(len(response.data["permissions"]), len(PositionPermission.InfoPart.values))
+        self.assertTrue(all(not row["can_view"] for row in response.data["permissions"]))
+        entry = {"info_part": "catalog", "can_view": True}
+        self.assertEqual(self.client.patch(self.matrix, {"permissions": [entry, entry]}, format="json").status_code, 400)
+        self.assertFalse(self.position.permissions.exists())
+        response = self.client.patch(self.matrix, {"permissions": [entry]}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        response = self.client.patch(
+            self.matrix, {"permissions": [{"info_part": "catalog", "can_create": True}]}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        grant = self.position.permissions.get(info_part="catalog")
+        self.assertTrue(grant.can_view)
+        self.assertTrue(grant.can_create)
+        self.assertEqual(self.client.patch(self.position_url, {"is_active": False}).status_code, 200)
+
+    def test_add_existing_employee_and_deactivate_membership(self):
+        foreign = create_organization(self.worker, name="Чужой")
+        payload = {"user": self.worker.pk, "position": foreign.positions.get().pk}
+        self.assertEqual(self.client.post(self.members, payload).status_code, 400)
+        payload["position"] = self.position.pk
+        response = self.client.post(self.members, payload)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.client.post(self.members, payload).status_code, 400)
+        detail = f"{self.members}{response.data['id']}/"
+        replacement = self.organization.positions.create(name="Менеджер", code="manager")
+        self.assertEqual(self.client.patch(detail, {"position": replacement.pk}).status_code, 200)
+        self.assertEqual(self.client.patch(detail, {"is_active": False}).status_code, 200)
+        membership = self.organization.members.get(user=self.worker)
+        self.assertFalse(membership.is_active)
+        self.assertEqual(membership.position, replacement)
+        self.worker.refresh_from_db()
+        self.assertTrue(self.worker.is_active)
+
+    def test_owner_is_protected_and_staff_cannot_escalate(self):
+        owner_member = self.organization.members.get(user=self.owner)
+        owner_position = f"{self.positions}{owner_member.position_id}/"
+        owner_detail = f"{self.members}{owner_member.pk}/"
+        self.assertEqual(self.client.patch(owner_detail, {"is_active": False}).status_code, 403)
+        self.assertEqual(self.client.patch(owner_position, {"is_active": False}).status_code, 403)
+        matrix_data = {"permissions": [{"info_part": "permissions", "can_update": True}]}
+        self.assertEqual(self.client.patch(owner_position + "permissions/", matrix_data, format="json").status_code, 403)
+        self.assertEqual(self.client.post(self.members, {"user": self.worker.pk, "position": owner_member.position_id}).status_code, 400)
+
+        worker_member = self.organization.members.create(user=self.worker, position=self.position)
+        for section in ("permissions", "employee_info"):
+            self.position.permissions.create(
+                info_part=section, can_view=True, can_create=True, can_update=True,
+            )
+        self.client.force_authenticate(self.worker)
+        self.assertEqual(self.client.get(self.matrix).status_code, 200)
+        self.assertEqual(self.client.get(self.members).status_code, 200)
+        self.assertEqual(self.client.patch(self.matrix, matrix_data, format="json").status_code, 403)
+        self.assertEqual(self.client.patch(f"{self.members}{worker_member.pk}/", {"position": owner_member.position_id}).status_code, 403)
+        worker_member.is_active = False
+        worker_member.save()
+        self.assertEqual(self.client.get(self.members).status_code, 404)
+
+    def test_cross_organization_resource_ids_are_hidden(self):
+        foreign = create_organization(self.worker, name="Чужой")
+        foreign_member = foreign.members.get()
+        for url in (
+            f"/api/organizations/{foreign.pk}/positions/",
+            f"{self.positions}{foreign_member.position_id}/permissions/",
+            f"{self.members}{foreign_member.pk}/",
+        ):
+            self.assertEqual(self.client.get(url).status_code, 404, url)

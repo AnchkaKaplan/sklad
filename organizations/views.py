@@ -4,20 +4,24 @@ from django.utils.functional import cached_property
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Details, OrganizationBankAccount, OrganizationInfo, TaxInfo
+from .models import Details, OrganizationInfo, PositionPermission, TaxInfo
+from .permissions import OrganizationSectionPermission, WRITE_ACTIONS
 from .selectors import accessible_organizations
 from .serializers import (
     BankAccountSerializer,
     DetailsSerializer,
     OrganizationInfoSerializer,
+    OrganizationMemberSerializer,
     OrganizationSerializer,
+    PermissionMatrixSerializer,
+    PositionPermissionSerializer,
+    PositionSerializer,
     TaxInfoSerializer,
 )
-
-
-WRITE_ACTIONS = {"POST": "create", "PATCH": "update", "DELETE": "delete"}
+from .services import OWNER_POSITION_CODE
 
 
 def require_action(request, organization, permission):
@@ -62,20 +66,20 @@ class OrganizationViewSet(
 
 
 class OrganizationResourceMixin:
+    permission_classes = (IsAuthenticated, OrganizationSectionPermission)
+    permission_section = PositionPermission.InfoPart.ORGANIZATION_INFO
+    owner_only_writes = False
+
     @transaction.atomic
     def dispatch(self, request, *args, **kwargs):
         return super().dispatch(request, *args, **kwargs)
 
     @cached_property
     def organization(self):
-        queryset = accessible_organizations(self.request.user)
-        permission = WRITE_ACTIONS.get(self.request.method)
-        if permission:
+        queryset = accessible_organizations(self.request.user, section=self.permission_section)
+        if self.request.method in WRITE_ACTIONS:
             queryset = queryset.select_for_update()
-        organization = get_object_or_404(queryset, pk=self.kwargs["organization_id"])
-        if permission:
-            require_action(self.request, organization, permission)
-        return organization
+        return get_object_or_404(queryset, pk=self.kwargs["organization_id"])
 
     @cached_property
     def organization_info(self):
@@ -156,3 +160,65 @@ class BankAccountViewSet(OrganizationResourceMixin, viewsets.ModelViewSet):
 
     perform_create = save_account
     perform_update = save_account
+
+
+class StaffingViewSet(
+    OrganizationResourceMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet,
+):
+    http_method_names = ("get", "post", "patch", "head", "options")
+    lookup_value_converter = "int"
+    owner_only_writes = True
+
+    def perform_create(self, serializer):
+        serializer.save(organization=self.organization)
+
+
+class PositionViewSet(StaffingViewSet):
+    serializer_class = PositionSerializer
+    permission_section = PositionPermission.InfoPart.PERMISSIONS
+
+    def get_queryset(self):
+        return self.organization.positions.order_by("pk")
+
+    def protect_owner_position(self, position):
+        if position.code == OWNER_POSITION_CODE or position.members.filter(
+            organization=self.organization, user_id=self.organization.owner_id
+        ).exists():
+            raise PermissionDenied("Должность владельца защищена от изменений.")
+
+    def perform_update(self, serializer):
+        self.protect_owner_position(serializer.instance)
+        serializer.save()
+
+    @action(detail=True, methods=["get", "patch"], url_path="permissions", serializer_class=PermissionMatrixSerializer)
+    def permissions(self, request, **kwargs):
+        position = self.get_object()
+        if request.method == "PATCH":
+            self.protect_owner_position(position)
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            for entry in serializer.validated_data["permissions"]:
+                section = entry["info_part"]
+                flags = {field: value for field, value in entry.items() if field != "info_part"}
+                position.permissions.update_or_create(info_part=section, defaults=flags)
+
+        saved = {entry.info_part: entry for entry in position.permissions.all()}
+        matrix = [
+            saved.get(section) or PositionPermission(info_part=section)
+            for section in PositionPermission.InfoPart.values
+        ]
+        return Response({"permissions": PositionPermissionSerializer(matrix, many=True).data})
+
+
+class OrganizationMemberViewSet(StaffingViewSet):
+    serializer_class = OrganizationMemberSerializer
+    permission_section = PositionPermission.InfoPart.EMPLOYEE_INFO
+
+    def get_queryset(self):
+        return self.organization.members.select_related("user").order_by("pk")
+
+    def perform_update(self, serializer):
+        if serializer.instance.user_id == self.organization.owner_id:
+            raise PermissionDenied("Членство владельца защищено от изменений.")
+        serializer.save()

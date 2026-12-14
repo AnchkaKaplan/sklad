@@ -1,0 +1,91 @@
+{% load static %}
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Складской учёт</title>
+  <link rel="stylesheet" href="{% static 'document/workspace.css' %}">
+  <script defer src="{% static 'document/workspace.js' %}"></script>
+</head>
+<body>
+  <main id="login-screen" class="login-screen">
+    <form id="login-form" class="panel login-form">
+      <p class="brand"><span>W</span> Складской учёт</p>
+      <h1>Вход в систему</h1>
+      <label>Имя пользователя<input name="username" autocomplete="username" required autofocus></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Войти</button>
+      <p class="notice" id="login-notice" role="status" hidden></p>
+    </form>
+  </main>
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <p class="brand"><span>W</span> Складской учёт</p>
+      <label>Организация<select id="organization"></select></label>
+      <nav aria-label="Разделы">
+        <button data-tab="operations" class="active" type="button">Складские операции</button>
+        <button data-tab="balances" type="button">Остатки</button>
+      </nav>
+      <footer><span id="username"></span><button id="logout" type="button">Выйти</button></footer>
+    </aside>
+    <main class="content">
+      <p id="notice" class="notice page-notice" role="status" hidden></p>
+      <section id="operations">
+        <header class="page-header">
+          <div><h1>Складские операции</h1><p>Черновики, проведение и история документов</p></div>
+          <button id="new-operation" class="primary" type="button">+ Новая операция</button>
+        </header>
+        <div class="panel">
+          <div class="toolbar"><label>Поиск<input id="operation-search" type="search" placeholder="Номер документа"></label><label>Статус<select id="operation-status"><option value="">Все статусы</option><option value="draft">Черновик</option><option value="posted">Проведена</option><option value="cancelled">Отменена</option><option value="reversed">Сторнирована</option></select></label><button id="refresh-operations" type="button">Обновить</button></div>
+          <div class="table-wrap">
+            <table><thead><tr><th>Номер</th><th>Вид операции</th><th>Дата</th><th>Склады</th><th>Статус</th><th></th></tr></thead><tbody id="operations-body"></tbody></table>
+          </div>
+          <div class="table-footer" id="operations-count"></div>
+        </div>
+      </section>
+      <section id="balances" hidden>
+        <header class="page-header"><div><h1>Остатки</h1><p>Количество на складах, в резерве и доступно</p></div></header>
+        <div class="panel">
+          <div class="toolbar"><label>Склад<select id="balance-warehouse"></select></label><label>Вариант<input id="balance-variant" type="number" min="1" list="variants-list" placeholder="ID варианта"></label><button id="refresh-balances" type="button">Показать</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Вариант</th><th>Склад</th><th>Ячейка</th><th>Партия</th><th>Количество</th><th>Резерв</th><th>Доступно</th></tr></thead><tbody id="balances-body"></tbody></table></div>
+          <div class="table-footer pager"><span id="balance-count"></span><button id="prev-page" type="button">Назад</button><button id="next-page" type="button">Далее</button></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <datalist id="variants-list"></datalist>
+  <dialog id="operation-dialog">
+    <form id="operation-form">
+      <header class="dialog-header"><h2 id="editor-title">Новая операция</h2><button id="close-editor" type="button" aria-label="Закрыть">×</button></header>
+      <div class="form-grid">
+        <label>Номер<input name="number" maxlength="64" required></label>
+        <label>Вид операции<select name="kind">
+          <option value="receipt">Приёмка</option><option value="shipment">Отгрузка</option>
+          <option value="transfer">Перемещение</option><option value="write_off">Списание</option>
+          <option value="return">Возврат от покупателя</option><option value="adjustment">Корректировка</option>
+        </select></label>
+        <label id="adjustment-direction" hidden>Направление<select name="direction"><option value="in">Увеличение</option><option value="out">Уменьшение</option></select></label>
+        <label>Дата<input name="operation_date" type="date" required></label>
+        <label id="source-field">Склад отправления<select name="source_warehouse"></select></label>
+        <label id="destination-field">Склад назначения<select name="destination_warehouse"></select></label>
+        <label>Контрагент<select name="counterparty"></select></label>
+      </div>
+      <label>Комментарий / причина корректировки<textarea name="comment" rows="2"></textarea></label>
+      <div class="line-header"><h3>Товарные строки</h3><button id="add-line" type="button">+ Добавить строку</button></div>
+      <div id="lines"></div>
+      <p class="notice" id="editor-notice" role="status" hidden></p>
+      <footer class="dialog-footer"><button id="discard-editor" type="button">Закрыть</button><button class="primary" type="submit">Сохранить черновик</button></footer>
+    </form>
+  </dialog>
+  <dialog id="action-dialog">
+    <form id="action-form">
+      <header class="dialog-header"><h2 id="action-title"></h2></header>
+      <p id="action-description"></p>
+      <label id="reverse-number-field" hidden>Номер сторно<input name="number" maxlength="64"></label>
+      <p class="notice" id="action-notice" role="status" hidden></p>
+      <footer class="dialog-footer"><button id="close-action" type="button">Закрыть</button><button class="primary" type="submit">Подтвердить</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>
